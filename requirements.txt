@@ -1,0 +1,5 @@
+wsidicomizer==0.33.0
+tiffslide==4.0.0
+pydicom==3.0.2
+Pillow>=10.2
+PyQt5==5.15.11
