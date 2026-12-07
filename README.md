@@ -153,7 +153,7 @@ bundle is checked in CI.
 Package the portable folder:
 
 ```bash
-cp LICENSE THIRD_PARTY_NOTICES.md dist/svs2dicom/
+cp LICENSE README.md THIRD_PARTY_NOTICES.md CHANGELOG.md dist/svs2dicom/
 cp -r licenses dist/svs2dicom/
 cd dist && zip -qr svs2dicom-windows-x64.zip svs2dicom
 ```
