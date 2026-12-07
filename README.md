@@ -96,7 +96,15 @@ Stains are written as CID 8112 coded concepts:
 
 - Add `.svs` files with the button or by drag and drop.
 - Select a row to inspect the label, macro and overview and to edit its
-  container/specimen/stain fields.
+  container/specimen/stain fields. Selecting a row while another slide is still
+  being read queues the new preview instead of dropping it.
+- Case fields and per-slide fields are remembered. On start the case form
+  shows the previous session's values; adding a previously entered `.svs` file
+  restores its container/specimen/stain by absolute path. Entries live in
+  `session.json` under the user's config directory
+  (`~/.config/svs2dicom/session.json` on Linux,
+  `%LOCALAPPDATA%\svs2dicom\session.json` on Windows). That file contains
+  patient identifiers in plain text and is never uploaded anywhere.
 - The Convert button stays disabled until the case and every slide are valid
   and an output folder is set.
 - Each slide shows Queued/Converting/Done/Failed and elapsed time. The engine

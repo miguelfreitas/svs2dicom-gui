@@ -36,6 +36,7 @@ from PyQt5.QtWidgets import (
 
 from src.core.converter import ConversionResult, convert_slide, default_workers
 from src.core.models import STAIN_LABELS, CaseMetadata, SlideMetadata
+from src.core.session_store import CASE_FIELDS, SLIDE_FIELDS, SessionStore, path_key
 from src.core.slide_reader import SlideInfo, read_slide
 from src.core.uids import study_uid as make_study_uid
 from src.core.validators import validate_batch, validate_case
@@ -50,6 +51,12 @@ STATUS_COLORS = {
     "Done": QColor("#c8e6c9"),
     "Failed": QColor("#ffcdd2"),
 }
+
+
+def default_session_path() -> Path:
+    """Per-user JSON file holding the last case and known slide entries."""
+    base = QStandardPaths.writableLocation(QStandardPaths.GenericConfigLocation)
+    return (Path(base) if base else Path.home()) / "svs2dicom" / "session.json"
 
 
 class PreviewWorker(QThread):
@@ -111,7 +118,7 @@ class ConvertWorker(QThread):
 
 
 class MainWindow(QWidget):
-    def __init__(self) -> None:
+    def __init__(self, session_path: str | Path | None = None) -> None:
         super().__init__()
         self.setWindowTitle("SVS to DICOM converter")
         self.setAcceptDrops(True)
@@ -126,7 +133,9 @@ class MainWindow(QWidget):
         self._silent = bool(os.environ.get("SVS2DICOM_SILENT"))
         self._worker: ConvertWorker | None = None
         self._preview_worker: PreviewWorker | None = None
+        self._pending_preview_path: str | None = None
         self._preview_cache: dict[str, SlideInfo] = {}
+        self._store = SessionStore(session_path or default_session_path())
 
         self._build_ui()
         self._load_settings()
@@ -514,7 +523,9 @@ class MainWindow(QWidget):
             if key in existing:
                 continue
             existing.add(key)
-            self.slides.append(SlideMetadata(path=path))
+            slide = SlideMetadata(path=path)
+            self._apply_stored_slide(slide)
+            self.slides.append(slide)
             row = self.table.rowCount()
             self.table.insertRow(row)
             self._status_by_row.append("Incomplete")
@@ -558,15 +569,29 @@ class MainWindow(QWidget):
         if path in self._preview_cache:
             self._show_preview(self._preview_cache[path])
             return
-        if self._preview_worker is not None and self._preview_worker.isRunning():
+        self._pending_preview_path = path
+        self._pump_preview()
+
+    def _pump_preview(self) -> None:
+        if self._preview_worker is not None or self._pending_preview_path is None:
             return
+        path = self._pending_preview_path
+        self._pending_preview_path = None
         self.preview_info.setText("Reading slide...")
         worker = PreviewWorker(path)
         worker.loaded.connect(self._on_preview_loaded)
         worker.failed.connect(self._on_preview_failed)
-        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(self._on_preview_finished)
         self._preview_worker = worker
         worker.start()
+
+    def _on_preview_finished(self) -> None:
+        worker = self._preview_worker
+        self._preview_worker = None
+        if worker is not None:
+            worker.deleteLater()
+        # A row selected while the previous slide was being read.
+        self._pump_preview()
 
     def _on_preview_loaded(self, path: str, info: SlideInfo) -> None:
         self._preview_cache[path] = info
@@ -617,10 +642,40 @@ class MainWindow(QWidget):
         if geometry:
             self.restoreGeometry(geometry)
 
+        self._loading = True
+        try:
+            for attr, value in self._store.case.items():
+                setattr(self.case, attr, value)
+            for attr, edit in self.case_edits.items():
+                edit.setText(getattr(self.case, attr))
+            self.sex_combo.setCurrentIndex(max(0, self.sex_combo.findData(self.case.sex)))
+            self.confidential_check.setChecked(self.case.include_confidential)
+        finally:
+            self._loading = False
+
     def _save_settings(self) -> None:
         settings = QSettings("svs2dicom", "svs2dicom-gui")
         settings.setValue("output_root", self.output_edit.text().strip())
         settings.setValue("geometry", self.saveGeometry())
+
+    def _apply_stored_slide(self, slide: SlideMetadata) -> None:
+        stored = self._store.slides.get(path_key(slide.path))
+        if not stored:
+            return
+        for attr in SLIDE_FIELDS:
+            if attr in stored:
+                setattr(slide, attr, stored[attr])
+
+    def _save_session(self) -> None:
+        case = {attr: getattr(self.case, attr) for attr in CASE_FIELDS}
+        slides = [
+            (slide.path, {attr: getattr(slide, attr) for attr in SLIDE_FIELDS})
+            for slide in self.slides
+        ]
+        try:
+            self._store.remember(case, slides)
+        except OSError as error:
+            self.log.appendPlainText(f"Could not save session data: {error}")
 
     # ---------------------------------------------------------------- convert
 
@@ -742,5 +797,11 @@ class MainWindow(QWidget):
             )
             event.ignore()
             return
+        worker = self._preview_worker
+        self._preview_worker = None
+        self._pending_preview_path = None
+        if worker is not None:
+            worker.wait(5000)
         self._save_settings()
+        self._save_session()
         event.accept()
